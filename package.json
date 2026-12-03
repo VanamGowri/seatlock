@@ -1,0 +1,15 @@
+{
+  "name": "seatlock",
+  "version": "1.0.0",
+  "description": "Booking backend for limited-capacity events: no oversell, self-releasing holds, idempotent confirm.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/run.js"
+  },
+  "engines": { "node": ">=18" },
+  "dependencies": {
+    "express": "^4.19.2",
+    "pg": "^8.12.0"
+  }
+}

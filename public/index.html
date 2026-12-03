@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SeatLock — event booking</title>
+<style>
+  :root{
+    --bg:#f6f4ef; --panel:#fffdf8; --ink:#1d1b16; --muted:#6f6a5d; --line:#e3ded0;
+    --accent:#1f5f4a; --accent-ink:#fff; --warn:#b4531a; --bad:#a32a2a; --ok:#1f7a4d;
+    --radius:12px;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --bg:#14130f; --panel:#1c1b16; --ink:#efeadc; --muted:#a59f8e; --line:#35332a;
+      --accent:#5fc19a; --accent-ink:#0f1a15; --warn:#e8935a; --bad:#ef7b7b; --ok:#6fd39e; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+  .brand{font-weight:700;letter-spacing:.2px;font-size:18px}
+  .brand span{color:var(--accent)}
+  nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  nav button.tab{background:none;border:0;padding:8px 12px;border-radius:8px;color:var(--muted);font:inherit;cursor:pointer}
+  nav button.tab.on{background:var(--bg);color:var(--ink);font-weight:600}
+  main{max-width:960px;margin:0 auto;padding:20px 16px 60px}
+  h2{margin:0 0 12px;font-size:20px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
+  .muted{color:var(--muted)} .small{font-size:13px}
+  input{font:inherit;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%}
+  label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
+  button.btn{font:inherit;padding:9px 14px;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;font-weight:600}
+  button.btn.ghost{background:none;color:var(--accent)}
+  button.btn.danger{background:none;border-color:var(--bad);color:var(--bad)}
+  button.btn:disabled{opacity:.5;cursor:not-allowed}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .bar{height:8px;border-radius:99px;background:var(--line);overflow:hidden;display:flex;margin:10px 0 6px}
+  .bar i{display:block;height:100%} .b-conf{background:var(--accent)} .b-hold{background:var(--warn)}
+  .pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid var(--line)}
+  .pill.held{color:var(--warn);border-color:var(--warn)} .pill.confirmed{color:var(--ok);border-color:var(--ok)}
+  .pill.cancelled,.pill.expired{color:var(--muted)}
+  .big{font-size:28px;font-weight:700;line-height:1}
+  #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;max-width:90vw;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20}
+  #toast.show{opacity:1}
+  .auth{max-width:380px;margin:40px auto}
+  .auth .switch{margin-top:12px;text-align:center}
+  a{color:var(--accent);cursor:pointer}
+  table{width:100%;border-collapse:collapse} td,th{padding:10px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+  th{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.4px}
+  .mono{font-variant-numeric:tabular-nums}
+  @media (max-width:560px){ header{flex-direction:column;align-items:flex-start} }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">Seat<span>Lock</span></div>
+  <nav id="nav"></nav>
+</header>
+<main id="app"></main>
+<div id="toast" role="status"></div>
+
+<script>
+const $ = (s, el=document) => el.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let token = null, user = null, view = 'events', cfg = { hold_ttl_seconds: 120, max_seats_per_hold: 6 };
+try { token = localStorage.getItem('token'); user = JSON.parse(localStorage.getItem('user') || 'null'); } catch(_) {}
+
+function toast(msg){ const t=$('#toast'); t.textContent=msg; t.classList.add('show'); clearTimeout(toast.h); toast.h=setTimeout(()=>t.classList.remove('show'),3200); }
+
+async function api(path, opts={}){
+  const headers = { 'Content-Type':'application/json', ...(opts.headers||{}) };
+  if (token) headers.Authorization = 'Bearer ' + token;
+  const r = await fetch('/api' + path, { method: opts.method||'GET', headers, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const data = await r.json().catch(()=>({}));
+  if (r.status === 401 && token) { logoutLocal(); }
+  if (!r.ok) { const e = new Error(data.message || 'Request failed'); e.status = r.status; e.data = data; throw e; }
+  return data;
+}
+function saveAuth(d){ token=d.token; user=d.user; try{ localStorage.setItem('token',token); localStorage.setItem('user',JSON.stringify(user)); }catch(_){} }
+function logoutLocal(){ token=null; user=null; try{ localStorage.removeItem('token'); localStorage.removeItem('user'); }catch(_){} render(); }
+
+function renderNav(){
+  const n = $('#nav');
+  if (!token){ n.innerHTML=''; return; }
+  n.innerHTML = `
+    <button class="tab ${view==='events'?'on':''}" data-v="events">Events</button>
+    <button class="tab ${view==='mine'?'on':''}" data-v="mine">My bookings</button>
+    <button class="tab ${view==='new'?'on':''}" data-v="new">Create event</button>
+    <span class="muted small" style="margin-left:8px">${esc(user.name)}</span>
+    <button class="tab" id="out">Sign out</button>`;
+  n.querySelectorAll('[data-v]').forEach(b => b.onclick = () => { view=b.dataset.v; render(); });
+  $('#out').onclick = async () => { try{ await api('/logout',{method:'POST'}); }catch(_){} logoutLocal(); };
+}
+
+function renderAuth(mode='login'){
+  $('#app').innerHTML = `
+    <div class="card auth">
+      <h2>${mode==='login'?'Sign in':'Create account'}</h2>
+      <form id="f">
+        ${mode==='signup'?'<label>Name</label><input name="name" autocomplete="name">':''}
+        <label>Email</label><input name="email" type="email" required autocomplete="email">
+        <label>Password</label><input name="password" type="password" required minlength="6" autocomplete="${mode==='login'?'current-password':'new-password'}">
+        <div style="margin-top:16px"><button class="btn" style="width:100%">${mode==='login'?'Sign in':'Sign up'}</button></div>
+      </form>
+      <div class="switch small muted">${mode==='login'?'New here? <a id="sw">Create an account</a>':'Have an account? <a id="sw">Sign in</a>'}</div>
+    </div>`;
+  $('#sw').onclick = () => renderAuth(mode==='login'?'signup':'login');
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    const b = Object.fromEntries(new FormData(e.target));
+    try { saveAuth(await api(mode==='login'?'/login':'/signup',{method:'POST',body:b})); view='events'; render(); }
+    catch(err){ toast(err.message); }
+  };
+}
+
+function fmtTTL(s){ const m=Math.floor(s/60), r=s%60; return m+':'+String(r).padStart(2,'0'); }
+
+async function renderEvents(){
+  const d = await api('/events'); cfg = d;
+  const el = $('#app');
+  el.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:12px"><h2 style="margin:0">Events</h2><span class="muted small">Live availability · holds last ${fmtTTL(d.hold_ttl_seconds)}</span></div>
+    <div class="grid">${d.events.map(e=>{
+      const pc = (n)=> (n/e.capacity*100).toFixed(1);
+      return `<div class="card" data-e="${e.id}">
+        <div style="font-weight:700;font-size:17px">${esc(e.name)}</div>
+        <div class="row" style="margin-top:8px;align-items:baseline"><span class="big mono">${e.available}</span><span class="muted">of ${e.capacity} seats available</span></div>
+        <div class="bar"><i class="b-conf" style="width:${pc(e.confirmed_bookings)}%"></i><i class="b-hold" style="width:${pc(e.active_holds)}%"></i></div>
+        <div class="small muted">${e.confirmed_bookings} booked · ${e.active_holds} on hold</div>
+        <div class="row" style="margin-top:12px">
+          <input type="number" min="1" max="${d.max_seats_per_hold}" value="1" style="width:76px" aria-label="seats">
+          <button class="btn" ${e.available<1?'disabled':''}>${e.available<1?'Sold out':'Hold seats'}</button>
+        </div></div>`;}).join('') || '<p class="muted">No events yet. Create the first one.</p>'}</div>`;
+  el.querySelectorAll('[data-e]').forEach(card => {
+    const btn = $('button', card);
+    btn.onclick = async () => {
+      const seats = parseInt($('input', card).value, 10);
+      btn.disabled = true;
+      try { const r = await api(`/events/${card.dataset.e}/holds`,{method:'POST',body:{seats}}); toast(`Held ${r.hold.seats} seat(s) for ${fmtTTL(r.ttl_seconds)}. Confirm in My bookings.`); view='mine'; render(); }
+      catch(err){ toast(err.message); render(); }
+    };
+  });
+}
+
+// One idempotency key per hold, generated once and kept, so double-clicks and retries reuse it.
+const confirmKeys = new Map();
+function keyFor(id){ if(!confirmKeys.has(id)) confirmKeys.set(id, (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)+Date.now())); return confirmKeys.get(id); }
+
+let tickTimer = null;
+async function renderMine(){
+  const d = await api('/my/reservations');
+  const el = $('#app');
+  el.innerHTML = `<h2>My bookings</h2>` + (d.reservations.length ? `<div class="card" style="padding:4px 14px"><table>
+    <thead><tr><th>Event</th><th>Seats</th><th>Status</th><th>Time left</th><th></th></tr></thead><tbody>
+    ${d.reservations.map(r=>`<tr data-id="${r.id}" data-exp="${r.expires_at||''}">
+      <td><b>${esc(r.event_name)}</b><div class="small muted">#${r.id}</div></td>
+      <td class="mono">${r.seats}</td>
+      <td><span class="pill ${r.status}">${r.status}</span></td>
+      <td class="mono ttl">${r.status==='held'?fmtTTL(r.ttl_seconds):'—'}</td>
+      <td style="text-align:right"><div class="row" style="justify-content:flex-end">
+        ${r.status==='held'?'<button class="btn" data-a="confirm">Confirm</button>':''}
+        ${(r.status==='held'||r.status==='confirmed')?`<button class="btn danger" data-a="cancel">${r.status==='held'?'Release':'Cancel'}</button>`:''}
+      </div></td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Nothing yet. Hold some seats from the Events tab.</p>');
+  el.querySelectorAll('tr[data-id]').forEach(tr => {
+    const id = tr.dataset.id;
+    tr.querySelectorAll('button').forEach(b => b.onclick = async () => {
+      b.disabled = true;
+      try {
+        if (b.dataset.a === 'confirm') { await api(`/holds/${id}/confirm`,{method:'POST',headers:{'Idempotency-Key':keyFor(id)}}); toast('Booking confirmed'); }
+        else { await api(`/reservations/${id}/cancel`,{method:'POST'}); toast('Seats returned to inventory'); }
+      } catch(err){ toast(err.message); }
+      render();
+    });
+  });
+  clearInterval(tickTimer);
+  tickTimer = setInterval(() => {
+    let expired = false;
+    el.querySelectorAll('tr[data-exp]').forEach(tr => {
+      if (!tr.dataset.exp) return;
+      const s = Math.max(0, Math.ceil((new Date(tr.dataset.exp) - Date.now())/1000));
+      $('.ttl', tr).textContent = fmtTTL(s);
+      if (s === 0) expired = true;
+    });
+    if (expired) { clearInterval(tickTimer); render(); }
+  }, 1000);
+}
+
+function renderNew(){
+  $('#app').innerHTML = `<div class="card" style="max-width:420px"><h2>Create event</h2>
+    <form id="f"><label>Name</label><input name="name" required maxlength="120" placeholder="Friday night concert">
+    <label>Capacity (seats)</label><input name="capacity" type="number" min="1" required value="100">
+    <div style="margin-top:16px"><button class="btn">Create</button></div></form></div>`;
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+    try { await api('/events',{method:'POST',body:{name:f.name,capacity:parseInt(f.capacity,10)}}); toast('Event created'); view='events'; render(); }
+    catch(err){ toast(err.message); }
+  };
+}
+
+let poll = null;
+async function render(){
+  clearInterval(poll); clearInterval(tickTimer);
+  renderNav();
+  if (!token) return renderAuth('login');
+  try {
+    if (view==='events'){ await renderEvents(); poll = setInterval(()=>{ if(view==='events' && !document.activeElement?.matches('input')) renderEvents().catch(()=>{}); }, 4000); }
+    else if (view==='mine') await renderMine();
+    else renderNew();
+  } catch(err){ if (err.status !== 401) toast(err.message); }
+}
+render();
+</script>
+</body>
+</html>
